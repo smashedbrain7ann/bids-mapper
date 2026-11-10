@@ -1,0 +1,5 @@
+nibabel==5.4.2
+pydicom==3.0.2
+jsonschema==4.26.0
+pennsieve-ai-utils==0.2.1
+bids-validator-deno==3.0.2
