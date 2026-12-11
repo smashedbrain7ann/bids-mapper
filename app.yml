@@ -1,9 +1,8 @@
-# yaml-language-server: $schema=https://schemas.pennsieve.io/app-manifest/v1.json
 {
   "schemaVersion": "1.0",
   "application": {
     "name": "bids-mapper",
-    "description": "Evidence-based anatomical MRI BIDS mapper research processor.",
+    "description": "Anatomical MRI mapper for the interactive BIDS workflow.",
     "type": "processor"
   },
   "runtime": {
@@ -12,22 +11,20 @@
     "computeTypes": [
       "standard"
     ],
-    "optimize": false,
     "llm": true,
-    "timeoutSeconds": 900
+    "timeoutSeconds": 900,
+    "optimize": false
   },
   "inputs": [
     {
       "name": "files",
-      "description": "Raw NIfTI study for inspector; preceding app bundle for other stages. Paths must be preserved.",
       "placement": "root",
       "required": true
     }
   ],
   "outputs": [
     {
-      "name": "bundle",
-      "description": "Versioned pipeline state and source/candidate files, or final dataset plus reports."
+      "name": "bundle"
     }
   ]
 }

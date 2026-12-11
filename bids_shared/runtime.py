@@ -10,9 +10,7 @@ from .model import make_model
 from .prompts import MAPPING_SCHEMA
 from jsonschema import validate
 
-PREVIOUS = {'mapper': {'inspector'}, 'planner': {'mapper', 'recovery'},
-            'executor': {'planner'}, 'validator': {'executor'},
-            'manager': {'validator'}, 'recovery': {'validator'}}
+PREVIOUS = {'mapper': {'inspector'}, 'planner': {'mapper'}}
 
 
 def manifest(root):
@@ -60,6 +58,8 @@ def check_candidate(candidate, plan):
 
 
 def run(stage, agent):
+    if stage not in ("inspector", "mapper", "planner"):
+        raise ValueError("Stage removed from this runtime; use the v2 manifest entry point")
     raw_input = Path(os.environ['INPUT_DIR']).expanduser()
     raw_output = Path(os.environ['OUTPUT_DIR']).expanduser()
     if raw_input.is_symlink() or raw_output.is_symlink():
@@ -73,7 +73,7 @@ def run(stage, agent):
     output = output / 'bundle'
     output.mkdir()
     model = None
-    state = {'schema_version': 1, 'history': [], 'model_calls': [], 'trace': [], 'status': 'running'}
+    state = {'schema_version': 2, 'history': [], 'model_calls': [], 'trace': [], 'status': 'running'}
     def emit(role, event):
         state['trace'].append({'role': role, 'event': event})
     try:
@@ -103,9 +103,9 @@ def run(stage, agent):
             if state_file.stat().st_size > 10_000_000:
                 raise ValueError('State exceeds size limit')
             state = json.loads(state_file.read_text())
-            if state['schema_version'] != 1 or state['stage'] not in PREVIOUS[stage]:
+            if state['schema_version'] != 2 or state['stage'] not in PREVIOUS[stage]:
                 raise ValueError('Incompatible handoff or stage ordering')
-            allowed = {'handoff', 'needs_recovery'} if stage == 'recovery' else {'handoff'}
+            allowed = {'handoff'}
             if state['status'] not in allowed:
                 raise ValueError('Prior stage did not authorize a handoff')
             state['status'] = 'running'
@@ -114,11 +114,9 @@ def run(stage, agent):
                 raise ValueError('Source manifest mismatch')
             shutil.copytree(incoming / 'source', source)
             tools = rebuild_tools(source, state)
-            if stage in ('mapper', 'recovery'):
-                if stage == 'recovery' and state.get('validation', {}).get('status') != 'failed':
-                    raise ValueError('Recovery requires a completed validator failure')
+            if stage == 'mapper':
                 model = make_model(stage)
-                cls = agent.MappingAgent if stage == 'mapper' else agent.RecoveryAgent
+                cls = agent.MappingAgent
                 state['proposal'] = cls().propose(model, {'inventory': tools.inventory(), 'facts': tools.facts,
                     'previous_proposal': state.get('proposal'), 'validator_feedback': state.get('validation')})
                 state.pop('plan', None)
@@ -127,58 +125,17 @@ def run(stage, agent):
                 state['plan'] = agent.PlanningAgent().build(source, tools, state['proposal'])
                 if state['plan'] != checked_plan(source, tools, state['proposal']):
                     raise ValueError('Planner failed independent consistency check')
-            else:
-                plan = checked_plan(source, tools, state['proposal'])
-                if plan != state['plan']:
-                    raise ValueError('Serialized plan does not match independently reconstructed plan')
-                candidate = output / 'candidate'
-                if stage == 'executor':
-                    agent.ExecutionAgent().run(source, plan, candidate, os.environ.get('BIDS_DATASET_NAME', 'Pennsieve anatomical MRI'))
-                    check_candidate(candidate, plan)
-                    state['candidate_manifest'] = manifest(candidate)
-                else:
-                    if manifest(incoming / 'candidate') != state['candidate_manifest']:
-                        raise ValueError('Candidate changed between stages')
-                    shutil.copytree(incoming / 'candidate', candidate)
-                    check_candidate(candidate, plan)
-                    if stage == 'validator':
-                        state['validation'] = agent.ValidationAgent().run(candidate)
-                        result = state['validation']
-                        if result['status'] != 'passed':
-                            if result['status'] == 'failed' and os.environ.get('BIDS_CONTINUE_ON_INVALID') == '1':
-                                state['status'] = 'needs_recovery'
-                            else:
-                                raise ValueError('BIDS validation did not pass: ' + result['status'])
-                    else:
-                        # Rerun official validator: a stored success flag is not sufficient.
-                        state['validation'] = Validator().validate(candidate)
-                        model = make_model(stage)
-                        manager = agent.ManagerAgent(model, emit)
-                        manager.inspection(tools)
-                        assessment = manager.planning(plan, tools, state['source_manifest'], 1)
-                        role = 'recovery_agent' if 'recovery' in state['history'] else 'mapping_agent'
-                        manager.mapping(tools, state['proposal'], assessment, role, 1, [])
-                        manager.execution(candidate, plan, source, state['source_manifest'], 1)
-                        manager.validation(state['validation'], 1)
-                        final = manager.finish({'status': 'complete'}, source, state['source_manifest'])
-                        state['supervision'] = manager.export()
-                        (output / 'confidence-report.md').write_text(agent.confidence_markdown(state['supervision']))
-                        if not final['allowed']:
-                            raise ValueError('Manager blocked final release; inspect confidence report')
         if manifest(source) != state['source_manifest']:
             raise ValueError('Source changed during stage')
-        if state['status'] != 'needs_recovery':
-            state['status'] = 'handoff'
-        finalize = stage == 'manager' or (stage == 'validator' and os.environ.get('BIDS_FINALIZE_OUTPUT', '1') == '1')
-        if finalize and state['status'] != 'needs_recovery':
-            (output / 'candidate').rename(output / 'dataset')
-            shutil.rmtree(source)  # Only our copied intermediate source, never INPUT_DIR.
-            state['status'] = 'complete'
+        state['status'] = 'handoff'
         state['stage'] = stage
         state['history'].append(stage)
         if model:
             state['model_calls'].extend(model.calls)
         state['model_decisions_simulated'] = any(c.get('simulated') for c in state['model_calls'])
+        if stage == 'planner':
+            from .review_contract import build_proposal
+            write_json(output / 'proposal.json', build_proposal(source, state))
         write_json(output / 'bids-state.json', state)
         print(json.dumps({'stage': stage, 'status': state['status'], 'simulated': state['model_decisions_simulated']}))
         return 0

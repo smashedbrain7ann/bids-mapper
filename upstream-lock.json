@@ -1,0 +1,10 @@
+{
+  "interactive-review": {
+    "repository": "https://github.com/darrell-d/interactive-review",
+    "commit": "ecc9a50285a539ac5f0729a159cd1d771db71361"
+  },
+  "apply-file-manifest": {
+    "repository": "https://github.com/darrell-d/apply-file-manifest",
+    "commit": "e69d78214060c8ee1d55be20609c7775a122b1b3"
+  }
+}
