@@ -40,6 +40,38 @@ def source_file(root, relative):
     return current
 
 
+# This is a narrow identifier guard, not a de-identification algorithm.
+_IDENTIFIER_KEYS = frozenset({'patientname', 'patientid', 'patientbirthdate', 'accessionnumber'})
+_EMPTY_IDENTIFIER_MARKERS = frozenset({
+    '', 'anonymous', 'anonymized', 'anonymised', 'deidentified',
+    'de-identified', 'redacted', 'removed'
+})
+
+
+def _identifier_is_placeholder(value):
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return value.strip().casefold() in _EMPTY_IDENTIFIER_MARKERS
+    if isinstance(value, list):
+        return all(_identifier_is_placeholder(item) for item in value)
+    # Unknown structures, numeric values and booleans are not assumed safe.
+    return False
+
+
+def contains_identifier(value):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            normalized = re.sub(r'[^a-z0-9]', '', key.casefold())
+            if normalized in _IDENTIFIER_KEYS and not _identifier_is_placeholder(item):
+                return True
+            if contains_identifier(item):
+                return True
+    elif isinstance(value, list):
+        return any(contains_identifier(item) for item in value)
+    return False
+
+
 class Inspector:
     def inspect(self, root):
         return sorted(p.relative_to(root).as_posix() for p in root.rglob('*')
@@ -69,12 +101,6 @@ class Mapper:
         metadata = json.loads(sidecar.read_text()) if sidecar else {}
         if not isinstance(metadata, dict):
             raise ValueError('Sidecar must be a JSON object')
-        # Fail closed for common identifiers; this is not deidentification.
-        blocked = {'patientname', 'patientid', 'patientbirthdate', 'accessionnumber'}
-        def contains_identifier(value):
-            if isinstance(value, dict):
-                return any(k.lower() in blocked or contains_identifier(v) for k, v in value.items())
-            return isinstance(value, list) and any(contains_identifier(v) for v in value)
         if contains_identifier(metadata):
             raise ValueError('Potential identifying metadata requires review')
         prefix = 'sub-' + row['subject']
